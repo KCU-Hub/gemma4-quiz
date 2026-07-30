@@ -13,6 +13,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import IO
 
 import ollama
 from pypdf import PdfReader
@@ -109,9 +110,13 @@ def _extract_json(s: str) -> str:
 # 1단계: PDF 텍스트 추출
 # ============================================================
 
-def extract_text_from_pdf(pdf_path: str, max_pages: int = MAX_PAGES) -> str:
-    """PDF에서 페이지별 텍스트를 추출하고 합칩니다 (앞 max_pages 페이지만)."""
-    reader = PdfReader(pdf_path)
+def extract_text_from_pdf(source: str | Path | IO[bytes], max_pages: int = MAX_PAGES) -> str:
+    """PDF에서 페이지별 텍스트를 추출하고 합칩니다 (앞 max_pages 페이지만).
+
+    파일 경로 또는 바이너리 스트림을 받습니다. 스트림을 받으면 디스크에 아무것도
+    쓰지 않으므로, 업로드된 강의자료를 임시 파일로 남기지 않을 수 있습니다.
+    """
+    reader = PdfReader(source)
     pages = []
     for i, page in enumerate(reader.pages[:max_pages], 1):
         text = (page.extract_text() or "").strip()
@@ -124,9 +129,9 @@ def extract_text_from_pdf(pdf_path: str, max_pages: int = MAX_PAGES) -> str:
 # 2단계: Gemma 4 호출 (JSON 스키마 강제)
 # ============================================================
 
-def generate_quiz(lecture_text: str) -> dict:
-    """강의 텍스트를 받아 JSON 형식 퀴즈를 반환합니다."""
-    response = ollama.chat(
+def _chat_kwargs(lecture_text: str) -> dict:
+    """ollama.chat 호출 인자를 한곳에서 생성 (동기/스트리밍 공용)."""
+    return dict(
         model=MODEL,
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -148,33 +153,13 @@ def generate_quiz(lecture_text: str) -> dict:
             "num_predict": 4000,
         },
     )
+
+
+def generate_quiz(lecture_text: str) -> dict:
+    """강의 텍스트를 받아 JSON 형식 퀴즈를 반환합니다."""
+    response = ollama.chat(**_chat_kwargs(lecture_text))
     raw = response["message"]["content"]
-    return json.loads(_extract_json(raw))
-
-
-def _chat_kwargs(lecture_text: str) -> dict:
-    return dict(
-        model=MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    "아래 강의자료를 읽고 복습 퀴즈를 만들어 주세요.\n\n"
-                    "=== 강의자료 시작 ===\n"
-                    f"{lecture_text}\n"
-                    "=== 강의자료 끝 ==="
-                ),
-            },
-        ],
-        format=QUIZ_SCHEMA,
-        think=False,
-        options={
-            "temperature": 0.3,
-            "num_ctx": 32768,
-            "num_predict": 4000,
-        },
-    )
+    return parse_quiz(raw)
 
 
 def generate_quiz_stream(lecture_text: str):
