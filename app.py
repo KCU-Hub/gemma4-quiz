@@ -7,6 +7,7 @@ quiz_generator.py를 그대로 import해서 한 30줄로 웹 UI 추가.
     streamlit run app.py
     → http://localhost:8501
 """
+import io
 import json
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 import streamlit as st
 
 from quiz_generator import (
+    MAX_PAGES,
     MODEL,
     extract_text_from_pdf,
     generate_quiz_stream,
@@ -66,7 +68,7 @@ LANGS = {
         "explanation": "💡 해설",
         "info_default": "ℹ️ 미리 생성된 sample.pdf 결과를 표시 중입니다. 사이드바에서 다른 자료 업로드 가능.",
         "warn_no_input": "사이드바에서 강의자료를 입력하고 '퀴즈 생성'을 누르세요.",
-        "info_pdf_truncated": "ℹ️ 안정적인 출력을 위해 PDF의 앞 30페이지만 분석하여 퀴즈를 생성했습니다.",
+        "info_pdf_truncated": "ℹ️ 안정적인 출력을 위해 PDF의 앞 {n}페이지만 분석하여 퀴즈를 생성했습니다.",
         "type_mcq": "객관식",
         "type_short": "단답형",
         "choose_answer": "답을 선택하세요",
@@ -111,7 +113,7 @@ LANGS = {
         "explanation": "💡 Explanation",
         "info_default": "ℹ️ Showing pre-generated result for sample.pdf. Upload different material from the sidebar.",
         "warn_no_input": "Provide lecture material in the sidebar and click 'Generate quiz'.",
-        "info_pdf_truncated": "ℹ️ For stable output, only the first 30 pages of the PDF were analyzed.",
+        "info_pdf_truncated": "ℹ️ For stable output, only the first {n} pages of the PDF were analyzed.",
         "choose_answer": "Choose an answer",
         "enter_answer": "Enter your answer",
         "answer_placeholder": "Type answer and press Enter",
@@ -285,12 +287,14 @@ source_text = None
 source_label = None
 pdf_truncated = False
 if mode == "pdf" and pdf is not None:
+    # 업로드 파일은 디스크에 쓰지 않고 메모리에서만 처리합니다.
+    # (임시 파일로 남기면 "외부로 나가지 않는다"는 약속이 깨집니다)
     from pypdf import PdfReader
-    tmp = Path(f"/tmp/_st_{pdf.name}")
-    tmp.write_bytes(pdf.read())
-    total_pages = len(PdfReader(str(tmp)).pages)
-    pdf_truncated = total_pages > 30
-    source_text = extract_text_from_pdf(str(tmp))
+
+    pdf_bytes = pdf.read()
+    total_pages = len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+    pdf_truncated = total_pages > MAX_PAGES
+    source_text = extract_text_from_pdf(io.BytesIO(pdf_bytes))
     source_label = pdf.name
 elif mode == "txt" and txt is not None:
     source_text = txt.read().decode("utf-8", errors="replace")
@@ -349,7 +353,7 @@ if "quiz" in st.session_state:
     if st.session_state.get("from_default"):
         st.info(T["info_default"])
     elif st.session_state.get("pdf_truncated"):
-        st.info(T["info_pdf_truncated"])
+        st.info(T["info_pdf_truncated"].format(n=MAX_PAGES))
     render_quiz(st.session_state["quiz"])
 
 elif default_quiz.exists():
