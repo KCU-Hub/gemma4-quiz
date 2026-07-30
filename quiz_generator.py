@@ -243,7 +243,7 @@ def main():
     print_quiz(quiz)
 
     # 결과를 JSON으로도 저장 (백업/공유용)
-    out_path = Path(pdf_path).with_suffix(".quiz.json")
+    out_path = input_path.with_suffix(".quiz.json")
     out_path.write_text(json.dumps(quiz, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"💾 JSON 저장: {out_path}\n")
 
