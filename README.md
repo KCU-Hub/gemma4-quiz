@@ -1,108 +1,97 @@
-Status: Lab — not production
-
 # Gemma 4 강의 복습 퀴즈 생성기
 
-PDF / 텍스트 강의자료를 입력하면 복습용 자가 점검 퀴즈를 자동으로 생성합니다.
-**외부 API 호출 없이 로컬 노트북에서 직접 실행됩니다.**
+PDF나 텍스트 강의자료를 읽고 객관식 5문제와 단답형 3문제를 생성하는 실습 도구입니다. 기본 설정은 내 컴퓨터에서 실행하는 Ollama와 `gemma4:e2b`를 사용합니다.
 
-> 2026 소프트웨어학부 1학기 세미나 발표 자료로 시작된 학습용 도구입니다.
-> 발표 슬라이드는 [`gemma4-seminar.pptx`](./gemma4-seminar.pptx)를 참고해 주십시오.
+2026 소프트웨어학부 세미나에서 시작했습니다. [발표 슬라이드](./gemma4-seminar.pptx)
 
----
+## 빠른 시작
+
+### 1. Ollama와 Gemma 4 준비
+
+Python 3.12, Git, Ollama를 설치합니다. Ollama 앱을 열어 두거나 별도 터미널에서 `ollama serve`를 실행한 채로 아래 명령을 입력합니다. 첫 다운로드에는 인터넷 연결이 필요하며 모델 크기는 기기와 Ollama 버전에 따라 달라집니다. `ollama list`에 `gemma4:e2b`가 표시되면 준비가 끝난 것입니다. [Ollama 설치](https://ollama.com/download) · [Gemma 4 E2B](https://ollama.com/library/gemma4:e2b)
+
+```bash
+ollama pull gemma4:e2b
+ollama list
+```
+
+### 2. 저장소 받기와 의존성 설치
+
+아래 명령은 macOS와 Linux용입니다. PowerShell 명령은 Windows 가이드에 있습니다. 이후 명령도 `gemma4-quiz` 폴더에서 실행합니다. [macOS 가이드](./SETUP_macos.md) · [Windows 가이드](./SETUP_windows.md)
+
+```bash
+git clone https://github.com/KCU-Hub/gemma4-quiz.git
+cd gemma4-quiz
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+### 3. 공개 예제로 CLI 실행
+
+```bash
+.venv/bin/python quiz_generator.py examples/graph-search.md
+```
+
+터미널에서 문항과 해설을 확인할 수 있으며, 같은 결과가 `examples/graph-search.quiz.json`에도 저장됩니다. 내 자료로 복습하려면 예제 경로를 PDF, UTF-8 TXT 또는 Markdown 파일 경로로 바꿉니다. 경로에 공백이 있으면 따옴표로 감쌉니다. 같은 입력 경로로 다시 실행하면 저장 파일을 덮어씁니다.
+
+### 4. 브라우저에서 풀고 내려받기
+
+```bash
+.venv/bin/python -m streamlit run app.py
+```
+
+브라우저의 `http://localhost:8501`을 엽니다. **PDF 업로드**, **TXT 업로드**(TXT·MD), **텍스트 직접 입력** 중 하나를 고르고 **퀴즈 생성**을 누릅니다. CLI와 같은 예제로 연습하려면 TXT 업로드에서 `examples/graph-search.md`를 선택합니다.
+
+객관식은 보기를 고르면 정답 여부와 해설이 나옵니다. 단답형은 답을 생각한 뒤 **정답 보기**를 펼쳐 확인합니다. **퀴즈 JSON 다운로드**를 누르면 문항, 보기, 정답, 해설을 저장해 다시 열어 볼 수 있습니다.
+
+다른 로컬 Gemma 4 모델을 쓰려면 해당 모델을 받은 뒤 `quiz_generator.py`의 `MODEL`을 바꿉니다.
+
+## 코드가 작동하는 방식
+
+1. CLI와 웹은 PDF 추출과 퀴즈 생성 코드를 공유합니다. 텍스트 파일은 UTF-8로 읽고, PDF는 앞 30쪽에서 글자를 추출합니다. [quiz_generator.py](./quiz_generator.py)
+2. Ollama에 강의자료와 JSON 스키마를 보냅니다. 스키마는 객관식 5개와 단답형 3개, 객관식 보기 4개와 정답 번호를 요구합니다. 파이썬에서 문항 수와 필수 항목, 보기의 중복 여부와 정답 번호를 검사한 뒤 번호를 실제 보기 문구로 바꿉니다. [생성 및 검증 코드](./quiz_generator.py)
+3. CLI는 입력 파일 옆에 JSON을 저장합니다. 웹은 생성 중 진행 상황을 표시하고, 생성이 끝나면 선택한 보기의 문구를 저장된 정답과 비교합니다. 두 방식 모두 `topic`과 `questions`가 들어 있는 같은 형식의 JSON을 내보냅니다. [웹 앱](./app.py)
+
+## 문제 해결
+
+| 증상 | 확인할 내용 |
+|---|---|
+| Ollama에 연결할 수 없음 | Ollama 앱이 실행 중인지 확인하거나 `ollama serve`를 실행합니다. |
+| 모델을 찾을 수 없음 | `ollama pull gemma4:e2b`를 실행합니다. |
+| PDF에서 추출한 텍스트가 없음 | 앞 30쪽에서 텍스트를 읽습니다. 스캔 문서라면 OCR로 텍스트를 추출해 TXT로 입력합니다. |
+| 생성된 문항이 형식 검사를 통과하지 못함 | 다시 생성하거나 입력을 한 단원으로 줄입니다. |
 
 ## Currently implemented
 
-- **CLI 퀴즈 생성기** (`quiz_generator.py`): PDF / TXT / MD 입력 → Gemma 4 (Ollama) 호출 → JSON 스키마 강제 → 객관식 5문제 + 단답형 3문제 출력
-- **Streamlit 웹 UI** (`app.py`): 파일 업로드 / 텍스트 직접 입력 3가지 모드, 결과 JSON 다운로드
-- **JSON 스키마 강제 디코딩** (`format=QUIZ_SCHEMA`): 모델 출력 형식 일탈을 Ollama 측에서 차단
-- **JSON 추출 폴백** (`_extract_json`): 마크다운 펜스 / 잡문 / 다중 객체 응답에 대한 안전 파서
-- **시연 사전 체크 스크립트** (`precheck.sh`): Ollama 서버 / 모델 / 워밍업 / Streamlit / 패키지 점검
-- **OS별 셋업 가이드**: [SETUP_macos.md](./SETUP_macos.md), [SETUP_windows.md](./SETUP_windows.md)
+- CLI의 PDF·TXT·MD 입력과 JSON 저장
+- Streamlit의 파일 업로드·붙여넣기, 자가 점검, JSON 다운로드
+- Ollama 구조화 출력과 렌더링 전 문항 형식 검사
+- 공개 그래프 탐색 예제와 자동 회귀 테스트
+
+모델을 호출하지 않고 회귀 테스트를 실행할 수 있습니다. macOS·Linux의 `./precheck.sh`는 실제 로컬 모델로 공개 예제를 생성하고 저장된 JSON을 확인합니다.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+./precheck.sh
+```
 
 ## Planned
 
-- 영문 README 추가 (Supporting tier 승격 조건)
-- 단위 테스트 (현재 `pytest` 환경만 존재, 실제 테스트 0개)
-- 멀티모달 입력 (`pdf2image` + Pillow는 의존성에만 선언, 미사용)
+- 영문 README
+- 이미지 기반 강의자료 입력
 
 ## Design intent
 
-- **로컬 LLM 한정** — 강의자료 저작권 보호와 학생 데이터 외부 유출 방지가 1차 목적. 외부 API 호출 경로는 의도적으로 두지 않습니다.
-- **JSON 스키마 강제** — 프롬프트 엔지니어링만으로는 출력 형식이 흔들립니다. Ollama의 `format=` 파라미터로 스키마를 강제해 파싱 실패율을 0에 가깝게 유지합니다.
-- **시스템 프롬프트 = 페르소나** — "친절한 조교" 페르소나가 결과 품질의 큰 비중을 차지합니다. 출제 규칙은 강의자료에 명시된 내용에만 근거하도록 명시적으로 박았습니다.
-- **`think=False`** — Gemma 4의 thinking 모드는 응답 길이만 늘리고 JSON 출력 안정성을 해쳤습니다. 명시적으로 끕니다.
-- **`temperature=0.3`** — 창의성보다 강의자료 충실도를 우선합니다.
+강의자료를 로컬에서 처리하고, 문항이 입력 자료에 근거하도록 프롬프트를 구성합니다. Ollama에 JSON 스키마를 전달한 뒤 앱에서도 결과를 검증합니다. PDF 입력은 앞 30쪽을 읽으며 텍스트 분량과 실행 시간은 자료와 기기에 따라 달라집니다. [Ollama 채팅 API](https://docs.ollama.com/api/chat)
 
 ## Non-goals
 
-- **클라우드 LLM 통합** (OpenAI / Anthropic / Gemini API) — 위 "로컬 LLM 한정" 원칙과 충돌합니다.
-- **자동 채점 / LMS 연동** — 학생 자가 점검 도구이며, 평가 시스템이 아닙니다.
-- **프로덕션 배포** — Lab 단계 학습용 도구입니다. SLA / 모니터링 / 사용자 인증 없음.
-- **대규모 강의자료 처리** — `MAX_PAGES=30` 상한으로 `num_ctx=32768` 범위를 보장합니다. 그 이상은 분할 입력 필요.
+클라우드 모델 연동, LMS와 성적 시스템 연동, 운영 환경 배포는 프로젝트 범위 밖입니다.
 
 ## Redacted
 
-- 외부 학생 / 강사 / 강의자료 식별자
-- 시연 대상 강의명 및 기관명
-
----
-
-## 사전 준비 (한 번만)
-
-```bash
-# 1) Ollama 설치
-brew install --cask ollama-app                    # macOS
-curl -fsSL https://ollama.com/install.sh | sh     # Linux
-# Windows: https://ollama.com/download/windows
-
-# 2) Gemma 4 모델 받기
-ollama pull gemma4:e2b                            # 약 7.2GB
-
-# 3) Python 패키지
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt         # Windows: .venv\Scripts\pip
-```
-
-## 실행
-
-```bash
-# CLI
-.venv/bin/python quiz_generator.py lecture.pdf
-
-# 웹 UI
-.venv/bin/streamlit run app.py
-# → http://localhost:8501
-```
-
-## 모델 / 파라미터 변경
-
-`quiz_generator.py` 상단 상수만 수정합니다.
-
-```python
-MODEL = "gemma4:e2b"   # 기본 (빠름, 7.2GB)
-MODEL = "gemma4:e4b"   # 멀티모달, 9.6GB
-# temperature, num_ctx, num_predict 도 같은 파일 안에 있습니다.
-```
-
-## 폴더 구조
-
-```
-gemma4-quiz/
-├── quiz_generator.py     # CLI 메인 (PDF → Gemma 4 → JSON)
-├── app.py                # Streamlit 웹 UI
-├── precheck.sh           # 시연 환경 자동 체크
-├── requirements.txt
-├── SETUP_macos.md
-├── SETUP_windows.md
-├── gemma4-seminar.pptx   # 발표 슬라이드
-└── README.md
-```
-
-## 보안 주의
-
-- Ollama 서버를 외부에 노출하지 마십시오. 기본 설정은 `127.0.0.1` 바인딩으로 안전하지만 `OLLAMA_HOST=0.0.0.0`로 변경 시 인증 / 방화벽 / 패치 버전 확인이 필수입니다.
-- 강의자료에 외부 학생 식별 정보가 포함된 경우 입력 전 마스킹하십시오.
+기존 시연에서 사용한 강의자료와 학생·강사 식별정보는 비공개입니다. 저장소에는 직접 작성한 그래프 탐색 예제가 들어 있습니다.
 
 ## 라이선스
 
-학습·연구·발표 용도로 자유롭게 사용 가능합니다. Gemma 4 모델 자체는 [Gemma Terms of Use](https://ai.google.dev/gemma/terms)를 따릅니다.
+학습·연구·발표 용도로 사용할 수 있습니다. 모델 라이선스는 Ollama의 모델 페이지에서 확인할 수 있습니다. [Gemma 4 E2B](https://ollama.com/library/gemma4:e2b)

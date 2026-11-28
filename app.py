@@ -1,23 +1,28 @@
 """
 Streamlit 웹 UI — Gemma 4 강의 복습 퀴즈 생성기
 ================================================
-quiz_generator.py를 그대로 import해서 한 30줄로 웹 UI 추가.
+강의자료를 받아 로컬 Gemma 4로 퀴즈를 생성합니다.
 
 실행:
     streamlit run app.py
     → http://localhost:8501
 """
-import json
 import time
 from pathlib import Path
 
+import httpx
+import ollama
 import streamlit as st
+from pypdf.errors import PyPdfError
 
 from quiz_generator import (
+    MAX_PAGES,
     MODEL,
-    extract_text_from_pdf,
     generate_quiz_stream,
+    parse_model_quiz,
     parse_quiz,
+    read_pdf,
+    serialize_quiz,
 )
 
 # ============================================================
@@ -53,9 +58,8 @@ LANGS = {
         "btn_generate": "퀴즈 생성",
         "model_label": "모델",
         "footer_caption": "로컬 Ollama · Wi-Fi 없어도 동작",
-        "status_running": "Gemma 4 호출 중... (약 1분 30초)",
+        "status_running": "Gemma 4로 퀴즈 생성 중",
         "status_done": "✅ 생성 완료",
-        "status_pdf": "📄 PDF 읽는 중",
         "status_chars": "글자 추출",
         "status_calling": "🤖 Gemma 4 호출 중...",
         "status_elapsed": "완료",
@@ -66,7 +70,14 @@ LANGS = {
         "explanation": "💡 해설",
         "info_default": "ℹ️ 미리 생성된 sample.pdf 결과를 표시 중입니다. 사이드바에서 다른 자료 업로드 가능.",
         "warn_no_input": "사이드바에서 강의자료를 입력하고 '퀴즈 생성'을 누르세요.",
-        "info_pdf_truncated": "ℹ️ 안정적인 출력을 위해 PDF의 앞 30페이지만 분석하여 퀴즈를 생성했습니다.",
+        "info_pdf_truncated": "PDF의 앞 {pages}페이지만 사용했습니다.",
+        "error_pdf_empty": "PDF의 앞 {pages}페이지에 추출할 텍스트가 없습니다. 텍스트 PDF나 TXT를 사용하세요.",
+        "error_text_empty": "강의자료에 텍스트를 입력해 주세요.",
+        "error_input": "강의자료를 읽을 수 없습니다. PDF 또는 UTF-8 텍스트 파일을 확인하세요.",
+        "error_connection": "Ollama에 연결할 수 없습니다. Ollama 앱을 열거나 `ollama serve`를 실행하세요.",
+        "error_model": "모델을 찾을 수 없습니다. `ollama pull {model}`을 실행하세요.",
+        "error_generation": "퀴즈 생성에 실패했습니다.",
+        "download": "퀴즈 JSON 다운로드",
         "type_mcq": "객관식",
         "type_short": "단답형",
         "choose_answer": "답을 선택하세요",
@@ -98,9 +109,8 @@ LANGS = {
         "btn_generate": "Generate quiz",
         "model_label": "Model",
         "footer_caption": "Local Ollama · Works without Wi-Fi",
-        "status_running": "Calling Gemma 4... (~1m 30s)",
+        "status_running": "Generating quiz with Gemma 4",
         "status_done": "✅ Done",
-        "status_pdf": "📄 Reading PDF",
         "status_chars": "chars extracted",
         "status_calling": "🤖 Calling Gemma 4...",
         "status_elapsed": "Done",
@@ -111,7 +121,14 @@ LANGS = {
         "explanation": "💡 Explanation",
         "info_default": "ℹ️ Showing pre-generated result for sample.pdf. Upload different material from the sidebar.",
         "warn_no_input": "Provide lecture material in the sidebar and click 'Generate quiz'.",
-        "info_pdf_truncated": "ℹ️ For stable output, only the first 30 pages of the PDF were analyzed.",
+        "info_pdf_truncated": "The quiz uses the first {pages} PDF pages.",
+        "error_pdf_empty": "No text found in the first {pages} PDF pages. Use a text-based PDF or a TXT file.",
+        "error_text_empty": "Provide lecture text.",
+        "error_input": "Could not read the lecture material. Check that it is a PDF or UTF-8 text file.",
+        "error_connection": "Could not connect to Ollama. Open the Ollama app or run `ollama serve`.",
+        "error_model": "Model not found. Run `ollama pull {model}`.",
+        "error_generation": "Could not generate a quiz.",
+        "download": "Download quiz JSON",
         "choose_answer": "Choose an answer",
         "enter_answer": "Enter your answer",
         "answer_placeholder": "Type answer and press Enter",
@@ -192,10 +209,6 @@ st.divider()
 # ============================================================
 # 결과 렌더 함수
 # ============================================================
-def _norm(s: str) -> str:
-    return (s or "").strip().lower()
-
-
 def render_quiz(quiz: dict, key_prefix: str = "q") -> None:
     st.markdown(f"#### {T['topic_prefix']} {quiz.get('topic', '')}")
     for i, q in enumerate(quiz.get("questions", []), 1):
@@ -218,7 +231,7 @@ def render_quiz(quiz: dict, key_prefix: str = "q") -> None:
                     label_visibility="collapsed",
                 )
                 if selected is not None:
-                    if _norm(selected) == _norm(answer) or _norm(answer) in _norm(selected):
+                    if selected.strip() == answer.strip():
                         st.success(T["correct"])
                     else:
                         st.error(f"{T['wrong']} {answer}")
@@ -278,86 +291,90 @@ with st.sidebar:
 # ============================================================
 # 메인 영역
 # ============================================================
-default_quiz = Path("sample.quiz.json")
+default_quiz = Path(__file__).with_name("sample.quiz.json")
 
-# 입력 소스 결정
-source_text = None
-source_label = None
-pdf_truncated = False
-if mode == "pdf" and pdf is not None:
-    from pypdf import PdfReader
-    tmp = Path(f"/tmp/_st_{pdf.name}")
-    tmp.write_bytes(pdf.read())
-    total_pages = len(PdfReader(str(tmp)).pages)
-    pdf_truncated = total_pages > 30
-    source_text = extract_text_from_pdf(str(tmp))
-    source_label = pdf.name
-elif mode == "txt" and txt is not None:
-    source_text = txt.read().decode("utf-8", errors="replace")
-    source_label = txt.name
-elif mode == "paste" and pasted and pasted.strip():
-    source_text = pasted.strip()
-    source_label = T["mode_paste"]
-
-EXPECTED_CHARS = 2200   # sample.pdf 30p 기준 ~1900자, 여유 두고 2200
-
-if run and source_text:
-    with st.status(T["status_running"], expanded=True) as status:
-        st.write(f"{T['status_pdf']}: {source_label}")
-        st.write(f"   → {len(source_text):,} {T['status_chars']}")
-        st.write(T["status_calling"])
-
-        progress_bar = st.progress(0, text=T["progress_label"])
-        raw_placeholder = st.empty()
-        t0 = time.time()
-        last_render = 0.0
-        final_acc = ""
-        for acc in generate_quiz_stream(source_text):
-            final_acc = acc
-            now = time.time()
-            if now - last_render > 0.1:
-                pct = min(int(len(acc) / EXPECTED_CHARS * 100), 99)
-                elapsed = now - t0
-                progress_bar.progress(
-                    pct,
-                    text=f"{T['progress_label']} — {len(acc):,}자 · {elapsed:.0f}초",
-                )
-                raw_placeholder.code(acc, language="json", wrap_lines=True)
-                last_render = now
-        elapsed_total = time.time() - t0
-        progress_bar.progress(100, text=f"{T['progress_done']} — {len(final_acc):,}자 · {elapsed_total:.1f}초")
-        raw_placeholder.empty()
-        with raw_placeholder.expander(T["raw_expander"]):
-            st.code(final_acc, language="json", wrap_lines=True)
-        status.update(label=T["status_done"], state="complete")
-
+if run:
+    source_text = ""
+    pdf_truncated = False
     try:
-        quiz = parse_quiz(final_acc)
-    except json.JSONDecodeError as e:
-        st.error(f"❌ 모델 응답 파싱 실패: {e}. 다시 시도하거나 입력을 짧게 해보세요.")
-        if default_quiz.exists():
-            st.info("ℹ️ 백업 결과(sample.quiz.json)로 대체합니다.")
-            quiz = json.loads(default_quiz.read_text(encoding="utf-8"))
-        else:
-            st.stop()
-    st.session_state["quiz"] = quiz
-    st.session_state["pdf_truncated"] = pdf_truncated
-    st.session_state["from_default"] = False
+        if pdf is not None:
+            source_text, pages = read_pdf(pdf)
+            pdf_truncated = pages > MAX_PAGES
+            if not source_text.strip():
+                st.error(T["error_pdf_empty"].format(pages=MAX_PAGES))
+        elif txt is not None:
+            source_text = txt.getvalue().decode("utf-8-sig")
+        elif pasted:
+            source_text = pasted.strip()
+    except (OSError, ValueError, PyPdfError):
+        st.error(T["error_input"])
+    else:
+        if source_text.strip():
+            with st.status(T["status_running"], expanded=True) as status:
+                st.write(f"{len(source_text):,} {T['status_chars']}")
+                st.write(T["status_calling"])
+                progress = st.empty()
+                started = time.monotonic()
+                last_render = 0.0
+                final_text = ""
+                error_message = ""
+                try:
+                    for accumulated in generate_quiz_stream(source_text):
+                        final_text = accumulated
+                        now = time.monotonic()
+                        if now - last_render >= 0.1:
+                            progress.caption(
+                                f"{T['progress_label']} · {len(accumulated):,} · {now - started:.0f}s"
+                            )
+                            last_render = now
+                    quiz = parse_model_quiz(final_text)
+                except (ConnectionError, httpx.RequestError):
+                    error_message = T["error_connection"]
+                except ollama.ResponseError as error:
+                    if error.status_code == 404:
+                        error_message = T["error_model"].format(model=MODEL)
+                    else:
+                        error_message = f"{T['error_generation']} {error}"
+                except ValueError as error:
+                    error_message = f"{T['error_generation']} {error}"
 
-# session_state에 quiz 있으면 재사용 (라디오 클릭 등 rerun 시)
+                if error_message:
+                    progress.empty()
+                    status.update(label=T["error_generation"], state="error")
+                    st.error(error_message)
+                else:
+                    elapsed = time.monotonic() - started
+                    progress.caption(f"{T['progress_done']} · {elapsed:.1f}s")
+                    with st.expander(T["raw_expander"]):
+                        st.code(final_text, language="json", wrap_lines=True)
+                    status.update(label=T["status_done"], state="complete")
+                    st.session_state["quiz"] = quiz
+                    st.session_state["pdf_truncated"] = pdf_truncated
+                    st.session_state["from_default"] = False
+                    st.session_state["quiz_run"] = st.session_state.get("quiz_run", 0) + 1
+        elif pdf is None:
+            st.error(T["error_text_empty"])
+
+if not run and "quiz" not in st.session_state and default_quiz.is_file():
+    try:
+        st.session_state["quiz"] = parse_quiz(default_quiz.read_text(encoding="utf-8"))
+        st.session_state["from_default"] = True
+    except (OSError, ValueError):
+        pass
+
 if "quiz" in st.session_state:
     if st.session_state.get("from_default"):
         st.info(T["info_default"])
     elif st.session_state.get("pdf_truncated"):
-        st.info(T["info_pdf_truncated"])
-    render_quiz(st.session_state["quiz"])
+        st.info(T["info_pdf_truncated"].format(pages=MAX_PAGES))
 
-elif default_quiz.exists():
-    st.session_state["quiz"] = json.loads(default_quiz.read_text(encoding="utf-8"))
-    st.session_state["from_default"] = True
-    st.session_state["pdf_truncated"] = False
-    st.info(T["info_default"])
-    render_quiz(st.session_state["quiz"])
-
-else:
+    quiz = st.session_state["quiz"]
+    render_quiz(quiz, key_prefix=f"q{st.session_state.get('quiz_run', 0)}")
+    st.download_button(
+        T["download"],
+        data=serialize_quiz(quiz),
+        file_name="lecture.quiz.json",
+        mime="application/json",
+    )
+elif not run:
     st.warning(T["warn_no_input"])
